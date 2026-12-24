@@ -5,9 +5,12 @@ import '../l10n/tr.dart';
 
 import '../models/shelf_book.dart';
 
+import '../services/connection.dart';
+import '../services/note_service.dart';
 import '../services/shelf_service.dart';
 
 import '../widgets/book_cover.dart';
+import '../widgets/offline_notice.dart';
 import '../widgets/pill_tab_bar.dart';
 import '../widgets/reading_card.dart';
 import '../widgets/search_field.dart';
@@ -40,6 +43,7 @@ class _BookshelfTabState extends State<BookshelfTab> {
   };
 
   final _service = ShelfService();
+  bool _notesSaved = false; // notes copied to this phone since launch
   List<ShelfBook> _books = [];
 
   /// The open shelf's page, if one is open.
@@ -51,20 +55,52 @@ class _BookshelfTabState extends State<BookshelfTab> {
   final _queryController = TextEditingController();
   bool _loading = true;
   String? _error;
+  bool _offline = false; // _error is about the connection
 
   @override
   void initState() {
     super.initState();
     widget.reset.addListener(_onReset);
-    _load();
+    Connection.offline.addListener(_onConnection);
+    _start();
   }
 
   @override
   void dispose() {
     widget.reset.removeListener(_onReset);
+    Connection.offline.removeListener(_onConnection);
     _queryController.dispose();
     _changed.dispose();
     super.dispose();
+  }
+
+  /// Shows the copy on this phone right away, then loads the latest.
+  Future<void> _start() async {
+    final saved = await _service.savedBooks();
+    if (!mounted) return;
+    if (saved != null) {
+      setState(() {
+        _books = saved;
+        _loading = false;
+      });
+    }
+    await _load();
+  }
+
+  /// Back online: get the latest.
+  void _onConnection() {
+    if (!Connection.offline.value) _load();
+  }
+
+  /// Once per launch: copy all your notes to this phone.
+  Future<void> _saveNotes() async {
+    if (_notesSaved) return;
+    _notesSaved = true;
+    try {
+      await NoteService().saveAllOnPhone();
+    } catch (_) {
+      _notesSaved = false; // try again on the next load
+    }
   }
 
   void _onReset() {
@@ -102,10 +138,18 @@ class _BookshelfTabState extends State<BookshelfTab> {
   Future<void> _load() async {
     setState(() => _error = null);
     try {
+      await Connection.check();
       final books = await _service.myBooks();
       if (mounted) setState(() => _books = books);
+      _saveNotes();
     } catch (error) {
-      if (mounted) setState(() => _error = '$error');
+      // Keep showing the books we have; the error is only for an empty page.
+      if (mounted && _books.isEmpty) {
+        setState(() {
+          _offline = Connection.isProblem(error);
+          _error = '$error';
+        });
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
       if (mounted) _changed.value++;
@@ -160,6 +204,15 @@ class _BookshelfTabState extends State<BookshelfTab> {
   @override
   Widget build(BuildContext context) {
     if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_error != null && _offline) {
+      return OfflineView(
+        message: tr(
+          context,
+          'Connect once to save your bookshelf on this phone. After that you can read it offline.',
+        ),
+        onRetry: _load,
+      );
+    }
     if (_error != null) {
       return Center(
         child: Column(

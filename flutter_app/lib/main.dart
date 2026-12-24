@@ -7,6 +7,8 @@ import 'l10n/tr.dart';
 import 'services/app_settings.dart';
 import 'theme/app_theme.dart';
 
+import 'services/connection.dart';
+
 // These come from supabase.env.json when you run:
 //   flutter run -d chrome --dart-define-from-file=supabase.env.json
 const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
@@ -15,6 +17,7 @@ const supabaseKey = String.fromEnvironment('SUPABASE_PUBLISHABLE_KEY');
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Supabase.initialize(url: supabaseUrl, publishableKey: supabaseKey);
+  await Connection.start();
   runApp(const TalenookApp());
 }
 

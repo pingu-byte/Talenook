@@ -1,4 +1,16 @@
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:material_ui/material_ui.dart';
+
+/// Keeps covers you've seen on the phone, so they also show offline.
+final _coverCache = CacheManager(
+  Config(
+    'talenook_covers',
+    stalePeriod: const Duration(days: 180),
+    maxNrOfCacheObjects: 1000,
+  ),
+);
 
 /// A book cover image, or a book icon when there is no cover.
 class BookCover extends StatelessWidget {
@@ -25,6 +37,19 @@ class BookCover extends StatelessWidget {
       child: const Icon(Icons.menu_book_outlined),
     );
     if (url.isEmpty) return placeholder;
+    if (!kIsWeb) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(4),
+        child: CachedNetworkImage(
+          imageUrl: url,
+          cacheManager: _coverCache,
+          width: width,
+          height: height,
+          fit: BoxFit.cover,
+          errorWidget: (_, _, _) => placeholder,
+        ),
+      );
+    }
     return ClipRRect(
       borderRadius: BorderRadius.circular(4),
       child: Image.network(

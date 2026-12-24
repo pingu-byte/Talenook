@@ -10,6 +10,8 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../l10n/tr.dart';
 import '../services/bookstore_service.dart';
+import '../services/connection.dart';
+import '../widgets/offline_notice.dart';
 import '../widgets/pill_tab_bar.dart';
 import '../widgets/search_field.dart';
 import '../widgets/store_tile.dart';
@@ -63,6 +65,7 @@ class _NearbyViewState extends State<NearbyView> {
   bool _loading = false;
   LocationProblem? _problem;
   String? _error;
+  bool _offline = false; // _error is about the connection
 
   /// Miles for phones set to the US, km elsewhere (Canada).
   bool get _miles =>
@@ -80,6 +83,7 @@ class _NearbyViewState extends State<NearbyView> {
   @override
   void initState() {
     super.initState();
+    Connection.offline.addListener(_onConnection);
     if (widget.opened == null) {
       _start();
     } else {
@@ -90,9 +94,15 @@ class _NearbyViewState extends State<NearbyView> {
   @override
   void dispose() {
     widget.opened?.removeListener(_start);
+    Connection.offline.removeListener(_onConnection);
     _area.dispose();
     _map?.dispose();
     super.dispose();
+  }
+
+  /// Back online while the offline page is showing: try again.
+  void _onConnection() {
+    if (!Connection.offline.value && _offline && _error != null) _load();
   }
 
   /// First time only: find you and the stores around you.
@@ -131,6 +141,7 @@ class _NearbyViewState extends State<NearbyView> {
       _error = null;
     });
     try {
+      await Connection.check();
       final (center, name) = await where();
       final stores = await _service.nearby(center.latitude, center.longitude);
       if (!mounted) return;
@@ -157,7 +168,10 @@ class _NearbyViewState extends State<NearbyView> {
       if (_me != null || _problem != null) {
         _snack('${tr(context, 'Something went wrong:')} $error');
       } else {
-        setState(() => _error = '$error');
+        setState(() {
+          _offline = Connection.isProblem(error);
+          _error = '$error';
+        });
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -241,6 +255,15 @@ class _NearbyViewState extends State<NearbyView> {
       return const Center(child: CircularProgressIndicator());
     }
     final problem = _problem;
+    if (problem == null && _error != null && _offline) {
+      return OfflineView(
+        message: tr(
+          context,
+          'The map needs the internet to find bookstores and libraries.',
+        ),
+        onRetry: _load,
+      );
+    }
     if (problem != null || _error != null) return _problemView(problem);
     final me = _me!;
     final query = _query;

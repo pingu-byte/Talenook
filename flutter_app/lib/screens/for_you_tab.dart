@@ -3,9 +3,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../l10n/tr.dart';
 import '../models/book.dart';
+import '../services/connection.dart';
 import '../services/recommend_service.dart';
 import '../services/taste_model.dart';
 import '../widgets/book_cover.dart';
+import '../widgets/offline_notice.dart';
 import '../widgets/pill_tab_bar.dart';
 import 'book_page.dart';
 
@@ -33,17 +35,20 @@ class _ForYouTabState extends State<ForYouTab> {
   final _service = RecommendService();
   ForYouFeed? _feed; // null while loading
   String? _error;
+  bool _offline = false; // _error is about the connection
 
   @override
   void initState() {
     super.initState();
     widget.opened.addListener(_onOpened);
+    Connection.offline.addListener(_onConnection);
     _load();
   }
 
   @override
   void dispose() {
     widget.opened.removeListener(_onOpened);
+    Connection.offline.removeListener(_onConnection);
     super.dispose();
   }
 
@@ -53,16 +58,28 @@ class _ForYouTabState extends State<ForYouTab> {
     if (_feed?.needsRatings ?? false) _load();
   }
 
+  /// Back online and nothing to show yet: get picks now.
+  void _onConnection() {
+    if (!Connection.offline.value && _error != null) _load();
+  }
+
   Future<void> _load() async {
+    // Offline: keep the picks you already have on screen.
+    if (Connection.offline.value && _feed != null) return;
     setState(() {
       _feed = null;
       _error = null;
     });
     try {
+      await Connection.check();
       final feed = await _service.forYou();
       if (mounted) setState(() => _feed = feed);
     } catch (error) {
-      if (mounted) setState(() => _error = '$error');
+      if (!mounted) return;
+      setState(() {
+        _offline = Connection.isProblem(error);
+        _error = '$error';
+      });
     }
   }
 
@@ -74,6 +91,12 @@ class _ForYouTabState extends State<ForYouTab> {
   @override
   Widget build(BuildContext context) {
     final feed = _feed;
+    if (_error != null && _offline) {
+      return OfflineView(
+        message: tr(context, 'New picks need the internet.'),
+        onRetry: _load,
+      );
+    }
     if (_error != null) {
       return _Message(
         text: '${tr(context, 'Could not load picks for you.')}\n$_error',

@@ -4,6 +4,8 @@ import '../l10n/tr.dart';
 import '../models/profile.dart';
 import '../services/profile_service.dart';
 import '../services/app_settings.dart';
+import '../services/connection.dart';
+import '../widgets/offline_notice.dart';
 import '../widgets/pill_tab_bar.dart';
 
 /// Profile tab: photo, name, email, settings (language and
@@ -19,20 +21,42 @@ class _ProfileTabState extends State<ProfileTab> {
   final _service = ProfileService();
   Profile? _profile;
   String? _error;
+  bool _offline = false; // _error is about the connection
 
   @override
   void initState() {
     super.initState();
+    Connection.offline.addListener(_onConnection);
     _load();
+  }
+
+  @override
+  void dispose() {
+    Connection.offline.removeListener(_onConnection);
+    super.dispose();
+  }
+
+  /// Back online: get the latest.
+  void _onConnection() {
+    if (!Connection.offline.value) _load();
   }
 
   Future<void> _load() async {
     setState(() => _error = null);
+    // The copy on this phone first, then the latest.
+    final saved = await _service.loadSaved();
+    if (mounted && _profile == null) setState(() => _profile = saved);
     try {
+      await Connection.check();
       final profile = await _service.load();
       if (mounted) setState(() => _profile = profile);
     } catch (error) {
-      if (mounted) setState(() => _error = '$error');
+      if (mounted && _profile == null) {
+        setState(() {
+          _offline = Connection.isProblem(error);
+          _error = '$error';
+        });
+      }
     }
   }
 
@@ -147,6 +171,12 @@ class _ProfileTabState extends State<ProfileTab> {
 
   @override
   Widget build(BuildContext context) {
+    if (_error != null && _offline) {
+      return OfflineView(
+        message: tr(context, 'Your profile will show when you\'re online.'),
+        onRetry: _load,
+      );
+    }
     if (_error != null) {
       return Center(
         child: Column(

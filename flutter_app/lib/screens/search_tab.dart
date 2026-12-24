@@ -6,8 +6,10 @@ import '../l10n/tr.dart';
 
 import '../models/book.dart';
 import '../services/book_search_service.dart';
+import '../services/connection.dart';
 import '../services/shelf_service.dart';
 import '../widgets/book_cover.dart';
+import '../widgets/offline_notice.dart';
 import '../widgets/pill_tab_bar.dart';
 import '../widgets/search_field.dart';
 import 'book_page.dart';
@@ -30,11 +32,21 @@ class _SearchTabState extends State<SearchTab> {
   Set<String> _onShelf = {};
   bool _loading = false;
   String? _error;
+  bool _offline = false; // the search failed because of the connection
 
   @override
   void initState() {
     super.initState();
+    Connection.offline.addListener(_onConnection);
     _refreshOnShelf();
+  }
+
+  /// Shows or hides the offline page. Back online: search again.
+  void _onConnection() {
+    setState(() {});
+    if (Connection.offline.value) return;
+    _refreshOnShelf();
+    if (_offline) _run(_controller.text);
   }
 
   /// Which results are already on a shelf (shown with a ✓).
@@ -57,6 +69,7 @@ class _SearchTabState extends State<SearchTab> {
 
   @override
   void dispose() {
+    Connection.offline.removeListener(_onConnection);
     _debounce?.cancel();
     _controller.dispose();
     super.dispose();
@@ -73,6 +86,7 @@ class _SearchTabState extends State<SearchTab> {
     _debounce?.cancel();
     setState(() {
       _results = [];
+      _offline = false;
       _error = null;
       _loading = false;
     });
@@ -87,17 +101,21 @@ class _SearchTabState extends State<SearchTab> {
     }
     setState(() {
       _loading = true;
+      _offline = false;
       _error = null;
     });
     try {
+      await Connection.check();
       final results = await _search.search(query);
       // Ignore old answers if you kept typing.
       if (!mounted || query != _controller.text.trim()) return;
       setState(() => _results = results);
     } catch (error) {
-      if (mounted) {
-        setState(() => _error = '${tr(context, 'Search failed:')} $error');
-      }
+      if (!mounted) return;
+      setState(() {
+        _offline = Connection.isProblem(error);
+        _error = _offline ? null : '${tr(context, 'Search failed:')} $error';
+      });
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -170,45 +188,59 @@ class _SearchTabState extends State<SearchTab> {
         if (_loading) const LinearProgressIndicator(),
         if (_error != null)
           Padding(padding: const EdgeInsets.all(16), child: Text(_error!)),
-        Expanded(
-          child: ListView.builder(
-            // Scrolling the results also closes the keyboard.
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: withTabBarSpace(
-              context,
-              const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        if (_offline || (Connection.offline.value && _results.isEmpty))
+          Expanded(
+            child: OfflineView(
+              message: tr(
+                context,
+                'Searching for new books needs the internet. Your shelves and notes still open offline.',
+              ),
+              onRetry: () async {
+                await Connection.refresh();
+                _run(_controller.text);
+              },
             ),
-            itemCount: _results.length,
-            itemBuilder: (context, index) {
-              final book = _results[index];
-              final onShelf = _onShelf.contains(book.id);
-              return Card(
-                child: ListTile(
-                  contentPadding: const EdgeInsets.all(8),
-                  onTap: () => _openBook(book),
-                  leading: BookCover(url: book.coverUrl),
-                  title: Text(book.title),
-                  subtitle: Text(
-                    [
-                      if (book.author.isNotEmpty) book.author,
-                      if (book.year != null) '${book.year}',
-                    ].join(' · '),
+          )
+        else
+          Expanded(
+            child: ListView.builder(
+              // Scrolling the results also closes the keyboard.
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: withTabBarSpace(
+                context,
+                const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              ),
+              itemCount: _results.length,
+              itemBuilder: (context, index) {
+                final book = _results[index];
+                final onShelf = _onShelf.contains(book.id);
+                return Card(
+                  child: ListTile(
+                    contentPadding: const EdgeInsets.all(8),
+                    onTap: () => _openBook(book),
+                    leading: BookCover(url: book.coverUrl),
+                    title: Text(book.title),
+                    subtitle: Text(
+                      [
+                        if (book.author.isNotEmpty) book.author,
+                        if (book.year != null) '${book.year}',
+                      ].join(' · '),
+                    ),
+                    trailing: onShelf
+                        ? Icon(
+                            Icons.check_circle,
+                            semanticLabel: tr(context, 'On a shelf'),
+                          )
+                        : IconButton(
+                            tooltip: tr(context, 'Add to shelf'),
+                            icon: const Icon(Icons.add_circle_outline),
+                            onPressed: () => _chooseShelf(book),
+                          ),
                   ),
-                  trailing: onShelf
-                      ? Icon(
-                          Icons.check_circle,
-                          semanticLabel: tr(context, 'On a shelf'),
-                        )
-                      : IconButton(
-                          tooltip: tr(context, 'Add to shelf'),
-                          icon: const Icon(Icons.add_circle_outline),
-                          onPressed: () => _chooseShelf(book),
-                        ),
-                ),
-              );
-            },
+                );
+              },
+            ),
           ),
-        ),
       ],
     );
   }
