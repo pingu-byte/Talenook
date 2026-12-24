@@ -2,6 +2,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models/book.dart';
 import '../models/shelf_book.dart';
+import 'connection.dart';
+import 'local_copy.dart';
 
 /// Saves books to the signed-in user's shelves (user_books table).
 class ShelfService {
@@ -22,6 +24,7 @@ class ShelfService {
 
   /// Adds the book to a shelf. Returns false if it was already on a shelf.
   Future<bool> addBook(Book book, String shelf) async {
+    await Connection.check();
     final bookId = await _catalogId(book);
 
     final existing = await _db
@@ -81,7 +84,22 @@ class ShelfService {
         )
         .eq('user_id', _userId)
         .order('created_at', ascending: false);
+    await LocalCopy.save('books', rows); // for reading offline
     return rows.map(ShelfBook.fromRow).toList();
+  }
+
+  /// Your shelves as last saved on this phone, or null if never saved.
+  Future<List<ShelfBook>?> savedBooks() async {
+    final rows = await LocalCopy.read('books');
+    return rows?.map(ShelfBook.fromRow).toList();
+  }
+
+  /// Like [entryFor], from the copy on this phone.
+  Future<ShelfBook?> savedEntryFor(Book book) async {
+    for (final item in await savedBooks() ?? const <ShelfBook>[]) {
+      if (item.book.id == book.id) return item;
+    }
+    return null;
   }
 
   /// Your shelf entry for this book, or null if it's not on a shelf.
@@ -100,6 +118,7 @@ class ShelfService {
 
   /// Moves a book to another shelf and keeps its dates sensible.
   Future<void> moveBook(ShelfBook item, String shelf) async {
+    await Connection.check();
     final today = DateTime.now().toIso8601String().substring(0, 10);
     final notStarted = shelf == 'Want to read';
     await _db
@@ -123,12 +142,14 @@ class ShelfService {
 
   /// Saves your rating: 0 (not rated), or 0.5 to 5 in half steps.
   Future<void> rateBook(ShelfBook item, double rating) async {
+    await Connection.check();
     await _db.from('user_books').update({'rating': rating}).eq('id', item.id);
   }
 
   /// Saves the page you're on. Also logs the pages read today, which the
   /// Dashboard will use for streaks and stats later.
   Future<void> updateProgress(ShelfBook item, int page) async {
+    await Connection.check();
     final pages = item.book.pages;
     final newPage = pages > 0 ? page.clamp(0, pages) : page.clamp(0, 100000);
     await _db
@@ -147,6 +168,7 @@ class ShelfService {
 
   /// Saves your one-line note (a quote or thought you loved). '' clears it.
   Future<void> saveNote(ShelfBook item, String note) async {
+    await Connection.check();
     await _db
         .from('user_books')
         .update({'notes': note.trim()})
@@ -154,6 +176,7 @@ class ShelfService {
   }
 
   Future<void> removeBook(ShelfBook item) async {
+    await Connection.check();
     await _db.from('user_books').delete().eq('id', item.id);
   }
 }

@@ -6,6 +6,7 @@ import '../l10n/tr.dart';
 
 import '../models/book.dart';
 import '../services/book_search_service.dart';
+import '../services/connection.dart';
 import '../services/shelf_service.dart';
 import 'book_cover.dart';
 import 'search_field.dart';
@@ -56,6 +57,7 @@ class _ShelfAddBarState extends State<ShelfAddBar> {
     }
     setState(() => _loading = true);
     try {
+      await Connection.check();
       final results = await _search.search(query);
       // Ignore old answers if you kept typing.
       if (!mounted || query != _controller.text.trim()) return;

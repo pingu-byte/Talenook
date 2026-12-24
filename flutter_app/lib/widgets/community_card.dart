@@ -4,6 +4,7 @@ import '../l10n/tr.dart';
 import '../models/shelf_book.dart';
 import '../screens/readers_notes_page.dart';
 import '../screens/share_thoughts_page.dart';
+import '../services/connection.dart';
 import 'swipe_back.dart';
 
 /// "Community" at the bottom of the book page, for books on
@@ -75,11 +76,17 @@ class CommunityCard extends StatelessWidget {
     required String title,
     required Widget page,
   }) {
-    return ListTile(
-      leading: Icon(icon),
-      title: Text(title),
-      trailing: const Icon(Icons.chevron_right),
-      onTap: () => openPage<void>(context, page),
+    // Other readers' notes aren't saved on the phone, so this needs internet.
+    return ValueListenableBuilder<bool>(
+      valueListenable: Connection.offline,
+      builder: (context, offline, _) => ListTile(
+        enabled: !offline,
+        leading: Icon(icon),
+        title: Text(title),
+        subtitle: offline ? Text(tr(context, 'Needs a connection')) : null,
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => openPage<void>(context, page),
+      ),
     );
   }
 }

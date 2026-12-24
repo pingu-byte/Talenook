@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../l10n/tr.dart';
 import '../models/book_note.dart';
+import '../services/connection.dart';
 import '../services/note_service.dart';
 
 /// "My notes" on the book page: write as many notes as you like,
@@ -30,7 +31,7 @@ class _BookNotesSectionState extends State<BookNotesSection> {
   @override
   void initState() {
     super.initState();
-    _load();
+    _start();
   }
 
   @override
@@ -40,12 +41,28 @@ class _BookNotesSectionState extends State<BookNotesSection> {
     super.dispose();
   }
 
+  /// Shows the copy on this phone right away, then loads the latest.
+  Future<void> _start() async {
+    final saved = await _service.savedNotesFor(widget.userBookId);
+    if (!mounted) return;
+    if (saved != null && saved.isNotEmpty) {
+      setState(() {
+        _notes = saved;
+        _loading = false;
+      });
+    }
+    await _load();
+  }
+
   Future<void> _load() async {
     try {
+      await Connection.check();
       final notes = await _service.notesFor(widget.userBookId);
       if (mounted) setState(() => _notes = notes);
     } catch (error) {
       if (!mounted) return;
+      // Offline: the saved copy is already showing, so nothing to say.
+      if (Connection.isProblem(error)) return;
       _showMessage('${tr(context, 'Could not load your notes:')} $error');
     } finally {
       if (mounted) setState(() => _loading = false);

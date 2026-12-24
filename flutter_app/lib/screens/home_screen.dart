@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n/tr.dart';
 import '../services/app_settings.dart';
 import '../services/profile_service.dart';
+import '../widgets/offline_notice.dart';
 import '../widgets/pill_tab_bar.dart';
 import '../widgets/talenook_app_bar.dart';
 import 'bookshelf_tab.dart';
@@ -100,31 +101,37 @@ class _HomeScreenState extends State<HomeScreen> {
       // Floating pill tab bar (widgets/pill_tab_bar.dart).
       bottomNavigationBar: ValueListenableBuilder<bool>(
         valueListenable: AppSettings.tabLabels,
-        builder: (context, showLabels, _) => PillTabBar(
-          selectedIndex: _tab,
-          onSelected: _selectTab,
-          showLabels: showLabels,
-          tabs: [
-            PillTab(
-              icon: Icons.auto_stories_outlined,
-              selectedIcon: Icons.auto_stories,
-              label: tr(context, 'Bookshelf'),
-            ),
-            PillTab(icon: Icons.search, label: tr(context, 'Search')),
-            PillTab(
-              icon: Icons.auto_awesome_outlined,
-              selectedIcon: Icons.auto_awesome,
-              label: tr(context, 'For you'),
-            ),
-            PillTab(
-              icon: Icons.map_outlined,
-              selectedIcon: Icons.map,
-              label: tr(context, 'Nearby'),
-            ),
-            PillTab(
-              icon: Icons.person_outline,
-              selectedIcon: Icons.person,
-              label: tr(context, 'Profile'),
+        builder: (context, showLabels, _) => Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const OfflineBar(),
+            PillTabBar(
+              selectedIndex: _tab,
+              onSelected: _selectTab,
+              showLabels: showLabels,
+              tabs: [
+                PillTab(
+                  icon: Icons.auto_stories_outlined,
+                  selectedIcon: Icons.auto_stories,
+                  label: tr(context, 'Bookshelf'),
+                ),
+                PillTab(icon: Icons.search, label: tr(context, 'Search')),
+                PillTab(
+                  icon: Icons.auto_awesome_outlined,
+                  selectedIcon: Icons.auto_awesome,
+                  label: tr(context, 'For you'),
+                ),
+                PillTab(
+                  icon: Icons.map_outlined,
+                  selectedIcon: Icons.map,
+                  label: tr(context, 'Nearby'),
+                ),
+                PillTab(
+                  icon: Icons.person_outline,
+                  selectedIcon: Icons.person,
+                  label: tr(context, 'Profile'),
+                ),
+              ],
             ),
           ],
         ),

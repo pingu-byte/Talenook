@@ -7,6 +7,7 @@ import '../models/book_details.dart';
 import '../models/shelf_book.dart';
 
 import '../services/book_details_service.dart';
+import '../services/connection.dart';
 import '../services/shelf_service.dart';
 
 import '../widgets/book_cover.dart';
@@ -53,15 +54,31 @@ class _BookPageState extends State<BookPage> {
   @override
   void initState() {
     super.initState();
-    _loadEntry();
+    _start();
+  }
+
+  /// Shows the copy on this phone right away, then loads the latest.
+  Future<void> _start() async {
+    final saved = await _shelves.savedEntryFor(widget.book);
+    if (!mounted) return;
+    if (saved != null) {
+      setState(() {
+        _entry = saved;
+        _loadingEntry = false;
+      });
+    }
+    await _loadEntry();
   }
 
   Future<void> _loadEntry() async {
     try {
+      await Connection.check();
       final entry = await _shelves.entryFor(widget.book);
       if (mounted) setState(() => _entry = entry);
     } catch (error) {
       if (!mounted) return;
+      // Offline: the saved copy is already showing, so nothing to say.
+      if (Connection.isProblem(error)) return;
       _showMessage('${tr(context, 'Could not load your shelf:')} $error');
     } finally {
       if (mounted) setState(() => _loadingEntry = false);
@@ -129,7 +146,12 @@ class _BookPageState extends State<BookPage> {
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 12),
                     child: Text(
-                      tr(context, 'Some details could not be loaded.'),
+                      tr(
+                        context,
+                        Connection.isProblem(snapshot.error!)
+                            ? 'More details will show when you\'re online.'
+                            : 'Some details could not be loaded.',
+                      ),
                     ),
                   ),
                 const SizedBox(height: 16),
