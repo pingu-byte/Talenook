@@ -28,6 +28,17 @@ class LocalCopy {
     }
   }
 
+  static Future<void> _lastUpdate = Future.value();
+
+  /// Changes part of the saved rows, one update at a time.
+  static Future<void> update(
+    String name,
+    List<Map<String, dynamic>> Function(List<Map<String, dynamic>> saved)
+    change,
+  ) => _lastUpdate = _lastUpdate.then(
+    (_) async => save(name, change(await read(name) ?? [])),
+  );
+
   /// The saved rows, or null if nothing was saved on this phone yet.
   static Future<List<Map<String, dynamic>>?> read(String name) async {
     final key = _key(name);

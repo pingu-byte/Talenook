@@ -27,6 +27,23 @@ class Profile {
   /// Google profile photo, if they signed up with Google.
   final String? avatarUrl;
 
+  /// The same profile with some settings changed.
+  Profile copyWith({
+    String? displayName,
+    int? readingGoal,
+    String? language,
+    String? theme,
+    bool? tabLabels,
+  }) => Profile(
+    id: id,
+    displayName: displayName ?? this.displayName,
+    readingGoal: readingGoal ?? this.readingGoal,
+    language: language ?? this.language,
+    theme: theme ?? this.theme,
+    tabLabels: tabLabels ?? this.tabLabels,
+    avatarUrl: avatarUrl,
+  );
+
   factory Profile.fromRow(Map<String, dynamic> row) => Profile(
     id: row['id'].toString(),
     displayName: row['display_name']?.toString() ?? '',

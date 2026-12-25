@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models/book.dart';
@@ -9,21 +11,16 @@ import 'local_copy.dart';
 class ShelfService {
   static const shelves = ['Want to read', 'Reading', 'Read', 'Not for me'];
 
+  static const _columns =
+      'id, status, pages_read, rating, notes, started_on, finished_on, '
+      'books!inner(olid, title, author, cover_url, pages, year, description)';
+
   final _db = Supabase.instance.client;
 
   String get _userId => _db.auth.currentUser!.id;
 
-  /// Ids of books already on any of your shelves, to mark them in search.
-  Future<Set<String>> shelvedBookIds() async {
-    final rows = await _db
-        .from('user_books')
-        .select('books!inner(olid)')
-        .eq('user_id', _userId);
-    return {for (final row in rows) (row['books'] as Map)['olid'].toString()};
-  }
-
-  /// Adds the book to a shelf. Returns false if it was already on a shelf.
-  Future<bool> addBook(Book book, String shelf) async {
+  /// Adds the book to a shelf. Returns null if it was already on a shelf.
+  Future<ShelfBook?> addBook(Book book, String shelf) async {
     await Connection.check();
     final bookId = await _catalogId(book);
 
@@ -33,20 +30,24 @@ class ShelfService {
         .eq('user_id', _userId)
         .eq('book_id', bookId)
         .maybeSingle();
-    if (existing != null) return false;
+    if (existing != null) return null;
 
     final today = DateTime.now().toIso8601String().substring(0, 10);
     final started = shelf == 'Reading' || shelf == 'Read';
-    await _db.from('user_books').insert({
-      'user_id': _userId,
-      'book_id': bookId,
-      'status': shelf,
-      'pages': book.pages,
-      'pages_read': shelf == 'Read' ? book.pages : 0,
-      'started_on': started ? today : null,
-      'finished_on': shelf == 'Read' ? today : null,
-    });
-    return true;
+    final row = await _db
+        .from('user_books')
+        .insert({
+          'user_id': _userId,
+          'book_id': bookId,
+          'status': shelf,
+          'pages': book.pages,
+          'pages_read': shelf == 'Read' ? book.pages : 0,
+          'started_on': started ? today : null,
+          'finished_on': shelf == 'Read' ? today : null,
+        })
+        .select(_columns)
+        .single();
+    return ShelfBook.fromRow(row);
   }
 
   /// The book's id in the shared books table, adding it the first time.
@@ -78,13 +79,11 @@ class ShelfService {
   Future<List<ShelfBook>> myBooks() async {
     final rows = await _db
         .from('user_books')
-        .select(
-          'id, status, pages_read, rating, notes, started_on, finished_on, '
-          'books!inner(olid, title, author, cover_url, pages, year, description)',
-        )
+        .select(_columns)
         .eq('user_id', _userId)
         .order('created_at', ascending: false);
-    await LocalCopy.save('books', rows); // for reading offline
+    // For reading offline. The screen doesn't wait for this.
+    unawaited(LocalCopy.save('books', rows));
     return rows.map(ShelfBook.fromRow).toList();
   }
 
@@ -94,48 +93,41 @@ class ShelfService {
     return rows?.map(ShelfBook.fromRow).toList();
   }
 
-  /// Like [entryFor], from the copy on this phone.
-  Future<ShelfBook?> savedEntryFor(Book book) async {
-    for (final item in await savedBooks() ?? const <ShelfBook>[]) {
-      if (item.book.id == book.id) return item;
-    }
-    return null;
-  }
-
-  /// Your shelf entry for this book, or null if it's not on a shelf.
-  Future<ShelfBook?> entryFor(Book book) async {
-    final row = await _db
-        .from('user_books')
-        .select(
-          'id, status, pages_read, rating, notes, started_on, finished_on, '
-          'books!inner(olid, title, author, cover_url, pages, year, description)',
-        )
-        .eq('user_id', _userId)
-        .eq('books.olid', book.id)
-        .maybeSingle();
-    return row == null ? null : ShelfBook.fromRow(row);
-  }
-
-  /// Moves a book to another shelf and keeps its dates sensible.
-  Future<void> moveBook(ShelfBook item, String shelf) async {
-    await Connection.check();
+  /// How a book looks after moving to another shelf, with sensible dates.
+  static ShelfBook moved(ShelfBook item, String shelf) {
     final today = DateTime.now().toIso8601String().substring(0, 10);
     final notStarted = shelf == 'Want to read';
+    return ShelfBook(
+      id: item.id,
+      book: item.book,
+      shelf: shelf,
+      pagesRead: shelf == 'Read'
+          ? item.book.pages
+          : notStarted
+          ? 0
+          : item.pagesRead,
+      rating: item.rating,
+      notes: item.notes,
+      startedOn: notStarted
+          ? null
+          : shelf == 'Not for me'
+          ? item.startedOn
+          : item.startedOn ?? today,
+      finishedOn: shelf == 'Read' ? item.finishedOn ?? today : null,
+    );
+  }
+
+  /// Moves a book to another shelf.
+  Future<void> moveBook(ShelfBook item, String shelf) async {
+    await Connection.check();
+    final after = moved(item, shelf);
     await _db
         .from('user_books')
         .update({
-          'status': shelf,
-          'pages_read': shelf == 'Read'
-              ? item.book.pages
-              : notStarted
-              ? 0
-              : item.pagesRead,
-          'started_on': notStarted
-              ? null
-              : shelf == 'Not for me'
-              ? item.startedOn
-              : item.startedOn ?? today,
-          'finished_on': shelf == 'Read' ? item.finishedOn ?? today : null,
+          'status': after.shelf,
+          'pages_read': after.pagesRead,
+          'started_on': after.startedOn,
+          'finished_on': after.finishedOn,
         })
         .eq('id', item.id);
   }
@@ -146,12 +138,15 @@ class ShelfService {
     await _db.from('user_books').update({'rating': rating}).eq('id', item.id);
   }
 
+  /// Keeps a page number between 0 and the book's last page.
+  static int clampPage(ShelfBook item, int page) =>
+      page.clamp(0, item.book.pages > 0 ? item.book.pages : 100000);
+
   /// Saves the page you're on. Also logs the pages read today, which the
   /// Dashboard will use for streaks and stats later.
   Future<void> updateProgress(ShelfBook item, int page) async {
     await Connection.check();
-    final pages = item.book.pages;
-    final newPage = pages > 0 ? page.clamp(0, pages) : page.clamp(0, 100000);
+    final newPage = clampPage(item, page);
     await _db
         .from('user_books')
         .update({'pages_read': newPage})

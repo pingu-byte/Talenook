@@ -11,7 +11,13 @@ import '../models/book_details.dart';
 class BookDetailsService {
   static const _googleKey = String.fromEnvironment('GOOGLE_BOOKS_API_KEY');
 
-  Future<BookDetails> load(Book book) async {
+  /// Books opened since launch, so opening one again is instant.
+  static final _loaded = <String, BookDetails>{};
+
+  Future<BookDetails> load(Book book) async =>
+      _loaded[book.id] ??= await _fetch(book);
+
+  Future<BookDetails> _fetch(Book book) async {
     return book.id.startsWith('gb:')
         ? _fromGoogle(book.id.substring(3))
         : _fromOpenLibrary(book);

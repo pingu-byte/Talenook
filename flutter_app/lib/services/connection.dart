@@ -58,6 +58,11 @@ class Connection {
     if (offline.value) throw const OfflineException();
   }
 
+  /// A short reason to show after "Could not save …:".
+  static String describe(Object error) => isProblem(error)
+      ? (offline.value ? "You're offline." : 'No internet connection.')
+      : '$error';
+
   /// Did this fail because the internet couldn't be reached? Also true when
   /// Wi-Fi is on but isn't giving you any internet.
   static bool isProblem(Object error) =>

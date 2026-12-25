@@ -7,20 +7,17 @@ import '../l10n/tr.dart';
 import '../models/book.dart';
 import '../services/book_search_service.dart';
 import '../services/connection.dart';
-import '../services/shelf_service.dart';
+import '../services/shelf_store.dart';
 import 'book_cover.dart';
 import 'search_field.dart';
 
 /// Search bar inside a shelf: type a title or author and tap a result to
 /// add it straight to this shelf.
 class ShelfAddBar extends StatefulWidget {
-  const ShelfAddBar({required this.shelf, required this.onAdded, super.key});
+  const ShelfAddBar({required this.shelf, super.key});
 
   /// The shelf books get added to, e.g. 'Want to read'.
   final String shelf;
-
-  /// Called after a book was added, so the shelf can reload.
-  final VoidCallback onAdded;
 
   @override
   State<ShelfAddBar> createState() => _ShelfAddBarState();
@@ -28,7 +25,6 @@ class ShelfAddBar extends StatefulWidget {
 
 class _ShelfAddBarState extends State<ShelfAddBar> {
   final _search = BookSearchService();
-  final _shelves = ShelfService();
   final _controller = TextEditingController();
 
   Timer? _debounce;
@@ -69,26 +65,28 @@ class _ShelfAddBarState extends State<ShelfAddBar> {
     }
   }
 
+  /// The book shows on the shelf right away and is saved after that.
   Future<void> _add(Book book) async {
-    try {
-      final added = await _shelves.addBook(book, widget.shelf);
-      if (!mounted) return;
+    final saving = ShelfStore.add(book, widget.shelf);
+    if (!Connection.offline.value) {
+      _controller.clear();
+      setState(() => _results = []);
       _showMessage(
-        added
-            ? trf(context, 'Added "{title}" to {shelf}.', {
-                'title': book.title,
-                'shelf': tr(context, widget.shelf),
-              })
-            : tr(context, 'This book is already on one of your shelves.'),
+        trf(context, 'Added "{title}" to {shelf}.', {
+          'title': book.title,
+          'shelf': tr(context, widget.shelf),
+        }),
       );
-      if (added) {
-        _controller.clear();
-        setState(() => _results = []);
-        widget.onAdded();
-      }
+    }
+    try {
+      final added = await saving;
+      if (!mounted || added) return;
+      _showMessage(tr(context, 'This book is already on one of your shelves.'));
     } catch (error) {
       if (!mounted) return;
-      _showMessage('${tr(context, 'Could not add the book:')} $error');
+      _showMessage(
+        '${tr(context, 'Could not add the book:')} ${Connection.describe(error)}',
+      );
     }
   }
 

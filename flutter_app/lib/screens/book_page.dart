@@ -9,6 +9,7 @@ import '../models/shelf_book.dart';
 import '../services/book_details_service.dart';
 import '../services/connection.dart';
 import '../services/shelf_service.dart';
+import '../services/shelf_store.dart';
 
 import '../widgets/book_cover.dart';
 import '../widgets/book_notes_section.dart';
@@ -41,72 +42,67 @@ class _BookPageState extends State<BookPage> {
     'Not for me': '🚫',
   };
 
-  final _shelves = ShelfService();
   late final Future<BookDetails> _details = BookDetailsService().load(
     widget.book,
   );
 
-  ShelfBook? _entry; // your shelf entry, null = not on a shelf
-  bool _loadingEntry = true;
-  bool _busy = false;
+  /// Your shelf entry, null = not on a shelf.
+  ShelfBook? get _entry => ShelfStore.entryFor(widget.book);
+  bool _loadingEntry = ShelfStore.books.value == null;
   bool _showFullDescription = false;
 
   @override
   void initState() {
     super.initState();
-    _start();
+    ShelfStore.books.addListener(_onBooks);
+    if (_loadingEntry) _loadEntry();
   }
 
-  /// Shows the copy on this phone right away, then loads the latest.
-  Future<void> _start() async {
-    final saved = await _shelves.savedEntryFor(widget.book);
-    if (!mounted) return;
-    if (saved != null) {
-      setState(() {
-        _entry = saved;
-        _loadingEntry = false;
-      });
-    }
-    await _loadEntry();
+  @override
+  void dispose() {
+    ShelfStore.books.removeListener(_onBooks);
+    super.dispose();
   }
 
+  void _onBooks() => setState(() {});
+
+  /// Only when your shelves aren't loaded yet.
   Future<void> _loadEntry() async {
     try {
-      await Connection.check();
-      final entry = await _shelves.entryFor(widget.book);
-      if (mounted) setState(() => _entry = entry);
+      await ShelfStore.start();
+      if (ShelfStore.books.value == null) await ShelfStore.refresh();
     } catch (error) {
-      if (!mounted) return;
-      // Offline: the saved copy is already showing, so nothing to say.
-      if (Connection.isProblem(error)) return;
+      if (!mounted || Connection.isProblem(error)) return;
       _showMessage('${tr(context, 'Could not load your shelf:')} $error');
     } finally {
       if (mounted) setState(() => _loadingEntry = false);
     }
   }
 
-  /// Runs a shelf change, then reloads your entry so the page is up to date.
-  Future<void> _change(Future<void> Function() action, String done) async {
-    if (_busy) return;
-    setState(() => _busy = true);
+  /// The page has already changed when this is called: [saving] is the rest
+  /// of the work. If it fails, the change is undone and we say why.
+  Future<void> _finish(Future<void> saving, String done) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final failed = tr(context, 'Could not save:');
+    if (!Connection.offline.value) _showMessage(done);
     try {
-      await action();
-      await _loadEntry();
-      _showMessage(done);
+      await saving;
     } catch (error) {
-      if (!mounted) return;
-      _showMessage('${tr(context, 'Something went wrong:')} $error');
-    } finally {
-      if (mounted) setState(() => _busy = false);
+      // Also shows if you already left the page.
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text('$failed ${Connection.describe(error)}')),
+        );
     }
   }
 
   void _setShelf(String shelf) {
     final entry = _entry;
-    _change(
-      () => entry == null
-          ? _shelves.addBook(widget.book, shelf)
-          : _shelves.moveBook(entry, shelf),
+    _finish(
+      entry == null
+          ? ShelfStore.add(widget.book, shelf)
+          : ShelfStore.move(entry, shelf),
       trf(context, entry == null ? 'Added to {shelf}.' : 'Moved to {shelf}.', {
         'shelf': tr(context, shelf),
       }),
@@ -164,14 +160,14 @@ class _BookPageState extends State<BookPage> {
                       'progress-${_entry!.id}-${_entry!.pagesRead}',
                     ),
                     item: _entry!,
-                    busy: _busy,
-                    onSave: (page) => _change(
-                      () => _shelves.updateProgress(_entry!, page),
+                    onSave: (page) => _finish(
+                      ShelfStore.updateProgress(_entry!, page),
                       tr(context, 'Progress saved.'),
                     ),
                   ),
                 ],
-                if (_entry != null) ...[
+                // A book you just added has no real id for a moment.
+                if (_entry != null && _entry!.id > 0) ...[
                   const SizedBox(height: 12),
                   BookNotesSection(
                     key: ValueKey('notes-${_entry!.id}'),
@@ -217,6 +213,7 @@ class _BookPageState extends State<BookPage> {
                 ),
                 // Community, at the very bottom: for books you've started.
                 if (_entry != null &&
+                    _entry!.id > 0 &&
                     const [
                       'Reading',
                       'Read',
@@ -304,11 +301,9 @@ class _BookPageState extends State<BookPage> {
                   ChoiceChip(
                     label: Text('${_icons[shelf] ?? ''} ${tr(context, shelf)}'),
                     selected: entry?.shelf == shelf,
-                    onSelected: _busy
-                        ? null
-                        : (_) {
-                            if (entry?.shelf != shelf) _setShelf(shelf);
-                          },
+                    onSelected: (_) {
+                      if (entry?.shelf != shelf) _setShelf(shelf);
+                    },
                   ),
               ],
             ),
@@ -319,8 +314,8 @@ class _BookPageState extends State<BookPage> {
               StarRating(
                 rating: entry.rating,
                 size: 32,
-                onChanged: (value) => _change(
-                  () => _shelves.rateBook(entry, value),
+                onChanged: (value) => _finish(
+                  ShelfStore.rate(entry, value),
                   value == 0
                       ? tr(context, 'Rating cleared.')
                       : trf(context, 'Rated {stars} ★.', {'stars': '$value'}),
@@ -333,12 +328,10 @@ class _BookPageState extends State<BookPage> {
                     ? Alignment.center
                     : Alignment.centerRight,
                 child: TextButton.icon(
-                  onPressed: _busy
-                      ? null
-                      : () => _change(
-                          () => _shelves.removeBook(entry),
-                          tr(context, 'Removed from your shelves.'),
-                        ),
+                  onPressed: () => _finish(
+                    ShelfStore.remove(entry),
+                    tr(context, 'Removed from your shelves.'),
+                  ),
                   icon: const Icon(Icons.delete_outline),
                   label: Text(tr(context, 'Remove')),
                 ),

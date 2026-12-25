@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models/book_note.dart';
@@ -16,13 +18,18 @@ class NoteService {
         .eq('user_book_id', userBookId)
         .order('page', ascending: true, nullsFirst: false)
         .order('created_at', ascending: true);
-    // Swap this book's notes in the copy on this phone.
-    final saved = await LocalCopy.read('notes') ?? [];
-    await LocalCopy.save('notes', [
-      for (final row in saved)
-        if (row['user_book_id'] != userBookId) row,
-      ...rows,
-    ]);
+    // Swap this book's notes in the copy on this phone. The screen doesn't
+    // wait for this.
+    unawaited(
+      LocalCopy.update(
+        'notes',
+        (saved) => [
+          for (final row in saved)
+            if (row['user_book_id'] != userBookId) row,
+          ...rows,
+        ],
+      ),
+    );
     return [for (final row in rows) BookNote.fromRow(row)];
   }
 
@@ -55,22 +62,29 @@ class NoteService {
     await LocalCopy.save('notes', all);
   }
 
-  Future<void> add(
+  /// Saves a new note and returns it with its id.
+  Future<BookNote> add(
     int userBookId,
     String body, {
     int? page,
     DateTime? createdAt,
   }) async {
     await Connection.check();
-    await _db.from('book_notes').insert({
-      'user_book_id': userBookId,
-      'body': body.trim(),
-      'page': page,
-      if (createdAt != null) 'created_at': createdAt.toUtc().toIso8601String(),
-    });
+    final row = await _db
+        .from('book_notes')
+        .insert({
+          'user_book_id': userBookId,
+          'body': body.trim(),
+          'page': page,
+          if (createdAt != null)
+            'created_at': createdAt.toUtc().toIso8601String(),
+        })
+        .select('id, body, page, created_at')
+        .single();
+    return BookNote.fromRow(row);
   }
 
-  Future<void> update(BookNote note, String body, {int? page}) async {
+  Future<void> update(int noteId, String body, {int? page}) async {
     await Connection.check();
     await _db
         .from('book_notes')
@@ -79,11 +93,11 @@ class NoteService {
           'page': page,
           'updated_at': DateTime.now().toUtc().toIso8601String(),
         })
-        .eq('id', note.id);
+        .eq('id', noteId);
   }
 
-  Future<void> delete(BookNote note) async {
+  Future<void> delete(int noteId) async {
     await Connection.check();
-    await _db.from('book_notes').delete().eq('id', note.id);
+    await _db.from('book_notes').delete().eq('id', noteId);
   }
 }
