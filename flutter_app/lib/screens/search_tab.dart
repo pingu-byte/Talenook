@@ -8,6 +8,7 @@ import '../models/book.dart';
 import '../services/book_search_service.dart';
 import '../services/connection.dart';
 import '../services/shelf_service.dart';
+import '../services/shelf_store.dart';
 import '../widgets/book_cover.dart';
 import '../widgets/offline_notice.dart';
 import '../widgets/pill_tab_bar.dart';
@@ -24,12 +25,10 @@ class SearchTab extends StatefulWidget {
 
 class _SearchTabState extends State<SearchTab> {
   final _search = BookSearchService();
-  final _shelves = ShelfService();
   final _controller = TextEditingController();
 
   Timer? _debounce;
   List<Book> _results = [];
-  Set<String> _onShelf = {};
   bool _loading = false;
   String? _error;
   bool _offline = false; // the search failed because of the connection
@@ -38,38 +37,28 @@ class _SearchTabState extends State<SearchTab> {
   void initState() {
     super.initState();
     Connection.offline.addListener(_onConnection);
-    _refreshOnShelf();
+    ShelfStore.books.addListener(_onBooks);
   }
 
   /// Shows or hides the offline page. Back online: search again.
   void _onConnection() {
     setState(() {});
     if (Connection.offline.value) return;
-    _refreshOnShelf();
     if (_offline) _run(_controller.text);
   }
 
-  /// Which results are already on a shelf (shown with a ✓).
-  Future<void> _refreshOnShelf() async {
-    try {
-      final ids = await _shelves.shelvedBookIds();
-      if (mounted) setState(() => _onShelf = ids);
-    } catch (_) {
-      // Not important enough to show an error.
-    }
-  }
+  /// Your shelves changed: update the ✓ marks.
+  void _onBooks() => setState(() {});
 
-  /// Opens the book page, then updates the ✓ marks in case you changed
-  /// the shelf there.
-  Future<void> _openBook(Book book) async {
-    await Navigator.of(context)
+  void _openBook(Book book) {
+    Navigator.of(context)
         .push(MaterialPageRoute<void>(builder: (_) => BookPage(book: book)));
-    _refreshOnShelf();
   }
 
   @override
   void dispose() {
     Connection.offline.removeListener(_onConnection);
+    ShelfStore.books.removeListener(_onBooks);
     _debounce?.cancel();
     _controller.dispose();
     super.dispose();
@@ -149,18 +138,22 @@ class _SearchTabState extends State<SearchTab> {
     );
     if (shelf == null) return;
 
-    try {
-      final added = await _shelves.addBook(book, shelf);
-      if (!mounted) return;
-      if (added) setState(() => _onShelf.add(book.id));
+    if (!mounted) return;
+    // The ✓ shows right away; this is the rest of the work.
+    if (!Connection.offline.value) {
       _showMessage(
-        added
-            ? trf(context, 'Added to {shelf}.', {'shelf': tr(context, shelf)})
-            : tr(context, 'This book is already on one of your shelves.'),
+        trf(context, 'Added to {shelf}.', {'shelf': tr(context, shelf)}),
       );
+    }
+    try {
+      final added = await ShelfStore.add(book, shelf);
+      if (!mounted || added) return;
+      _showMessage(tr(context, 'This book is already on one of your shelves.'));
     } catch (error) {
       if (!mounted) return;
-      _showMessage('${tr(context, 'Could not add the book:')} $error');
+      _showMessage(
+        '${tr(context, 'Could not add the book:')} ${Connection.describe(error)}',
+      );
     }
   }
 
@@ -213,7 +206,7 @@ class _SearchTabState extends State<SearchTab> {
               itemCount: _results.length,
               itemBuilder: (context, index) {
                 final book = _results[index];
-                final onShelf = _onShelf.contains(book.id);
+                final onShelf = ShelfStore.entryFor(book) != null;
                 return Card(
                   child: ListTile(
                     contentPadding: const EdgeInsets.all(8),

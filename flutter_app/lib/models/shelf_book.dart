@@ -25,6 +25,18 @@ class ShelfBook {
   final String? startedOn;
   final String? finishedOn;
 
+  /// The same entry with some things changed.
+  ShelfBook copyWith({int? id, int? pagesRead, double? rating}) => ShelfBook(
+    id: id ?? this.id,
+    book: book,
+    shelf: shelf,
+    pagesRead: pagesRead ?? this.pagesRead,
+    rating: rating ?? this.rating,
+    notes: notes,
+    startedOn: startedOn,
+    finishedOn: finishedOn,
+  );
+
   factory ShelfBook.fromRow(Map<String, dynamic> row) {
     final b = row['books'] as Map<String, dynamic>;
     return ShelfBook(

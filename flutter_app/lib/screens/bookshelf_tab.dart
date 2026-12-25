@@ -8,6 +8,7 @@ import '../models/shelf_book.dart';
 import '../services/connection.dart';
 import '../services/note_service.dart';
 import '../services/shelf_service.dart';
+import '../services/shelf_store.dart';
 
 import '../widgets/book_cover.dart';
 import '../widgets/offline_notice.dart';
@@ -42,15 +43,11 @@ class _BookshelfTabState extends State<BookshelfTab> {
     'Not for me': '🚫',
   };
 
-  final _service = ShelfService();
   bool _notesSaved = false; // notes copied to this phone since launch
-  List<ShelfBook> _books = [];
+  List<ShelfBook> get _books => ShelfStore.books.value ?? const [];
 
   /// The open shelf's page, if one is open.
   SwipeBackPageRoute<void>? _shelfRoute;
-
-  /// Ticks after every reload, so an open shelf page shows the new books.
-  final _changed = ValueNotifier<int>(0);
   String _query = ''; // text in "Search books on your shelves"
   final _queryController = TextEditingController();
   bool _loading = true;
@@ -61,6 +58,7 @@ class _BookshelfTabState extends State<BookshelfTab> {
   void initState() {
     super.initState();
     widget.reset.addListener(_onReset);
+    ShelfStore.books.addListener(_onBooks);
     Connection.offline.addListener(_onConnection);
     _start();
   }
@@ -68,23 +66,24 @@ class _BookshelfTabState extends State<BookshelfTab> {
   @override
   void dispose() {
     widget.reset.removeListener(_onReset);
+    ShelfStore.books.removeListener(_onBooks);
     Connection.offline.removeListener(_onConnection);
     _queryController.dispose();
-    _changed.dispose();
     super.dispose();
   }
 
   /// Shows the copy on this phone right away, then loads the latest.
   Future<void> _start() async {
-    final saved = await _service.savedBooks();
+    await ShelfStore.start();
     if (!mounted) return;
-    if (saved != null) {
-      setState(() {
-        _books = saved;
-        _loading = false;
-      });
-    }
     await _load();
+  }
+
+  /// Your books changed, here or on another screen.
+  void _onBooks() {
+    setState(() {
+      if (ShelfStore.books.value != null) _loading = false;
+    });
   }
 
   /// Back online: get the latest.
@@ -118,8 +117,8 @@ class _BookshelfTabState extends State<BookshelfTab> {
     final route = SwipeBackPageRoute<void>(
       builder: (_) => Scaffold(
         appBar: const TalenookAppBar(),
-        body: ValueListenableBuilder<int>(
-          valueListenable: _changed,
+        body: ValueListenableBuilder<List<ShelfBook>?>(
+          valueListenable: ShelfStore.books,
           builder: (_, _, _) =>
               RefreshIndicator(onRefresh: _load, child: _oneShelf(shelf)),
         ),
@@ -129,18 +128,14 @@ class _BookshelfTabState extends State<BookshelfTab> {
     Navigator.of(context).push(route);
   }
 
-  /// Opens the book page, then reloads in case you changed the shelf there.
-  Future<void> _openBook(ShelfBook item) async {
-    await openPage<void>(context, BookPage(book: item.book));
-    _load();
+  void _openBook(ShelfBook item) {
+    openPage<void>(context, BookPage(book: item.book));
   }
 
   Future<void> _load() async {
     setState(() => _error = null);
     try {
-      await Connection.check();
-      final books = await _service.myBooks();
-      if (mounted) setState(() => _books = books);
+      await ShelfStore.refresh();
       _saveNotes();
     } catch (error) {
       // Keep showing the books we have; the error is only for an empty page.
@@ -152,47 +147,47 @@ class _BookshelfTabState extends State<BookshelfTab> {
       }
     } finally {
       if (mounted) setState(() => _loading = false);
-      if (mounted) _changed.value++;
     }
   }
 
-  Future<void> _move(ShelfBook item, String shelf) async {
+  /// The screen has already changed when this is called: [saving] is the
+  /// rest of the work. If it fails, the book is put back and we say why.
+  Future<void> _finish(
+    Future<void> saving, {
+    String? done,
+    required String failed,
+  }) async {
+    if (done != null && !Connection.offline.value) _showMessage(done);
     try {
-      await _service.moveBook(item, shelf);
-      if (!mounted) return;
-      _showMessage(
-        trf(context, 'Moved to {shelf}.', {'shelf': tr(context, shelf)}),
-      );
-      await _load();
+      await saving;
     } catch (error) {
       if (!mounted) return;
-      _showMessage('${tr(context, 'Could not move the book:')} $error');
+      _showMessage('$failed ${Connection.describe(error)}');
     }
   }
 
-  Future<void> _rate(ShelfBook item, double rating) async {
-    try {
-      await _service.rateBook(item, rating);
-      await _load();
-    } catch (error) {
-      if (!mounted) return;
-      _showMessage('${tr(context, 'Could not save the rating:')} $error');
-    }
-  }
+  void _move(ShelfBook item, String shelf) => _finish(
+    ShelfStore.move(item, shelf),
+    done: trf(context, 'Moved to {shelf}.', {'shelf': tr(context, shelf)}),
+    failed: tr(context, 'Could not move the book:'),
+  );
 
-  Future<void> _remove(ShelfBook item) async {
-    try {
-      await _service.removeBook(item);
-      if (!mounted) return;
-      _showMessage(
-        trf(context, 'Removed "{title}".', {'title': item.book.title}),
-      );
-      await _load();
-    } catch (error) {
-      if (!mounted) return;
-      _showMessage('${tr(context, 'Could not remove the book:')} $error');
-    }
-  }
+  void _rate(ShelfBook item, double rating) => _finish(
+    ShelfStore.rate(item, rating),
+    failed: tr(context, 'Could not save the rating:'),
+  );
+
+  void _remove(ShelfBook item) => _finish(
+    ShelfStore.remove(item),
+    done: trf(context, 'Removed "{title}".', {'title': item.book.title}),
+    failed: tr(context, 'Could not remove the book:'),
+  );
+
+  void _saveProgress(ShelfBook item, int page) => _finish(
+    ShelfStore.updateProgress(item, page),
+    done: tr(context, 'Progress saved.'),
+    failed: tr(context, 'Could not save your progress:'),
+  );
 
   void _showMessage(String message) {
     if (!mounted) return;
@@ -382,18 +377,6 @@ class _BookshelfTabState extends State<BookshelfTab> {
     );
   }
 
-  Future<void> _saveProgress(ShelfBook item, int page) async {
-    try {
-      await _service.updateProgress(item, page);
-      if (!mounted) return;
-      _showMessage(tr(context, 'Progress saved.'));
-      await _load();
-    } catch (error) {
-      if (!mounted) return;
-      _showMessage('${tr(context, 'Could not save your progress:')} $error');
-    }
-  }
-
   /// The books on one shelf.
   Widget _oneShelf(String shelf) {
     final books = _books.where((b) => b.shelf == shelf).toList();
@@ -413,7 +396,7 @@ class _BookshelfTabState extends State<BookshelfTab> {
           style: Theme.of(context).textTheme.headlineSmall,
         ),
         const SizedBox(height: 12),
-        ShelfAddBar(shelf: shelf, onAdded: _load),
+        ShelfAddBar(shelf: shelf),
         const SizedBox(height: 12),
         if (books.isEmpty) Text(tr(context, 'No books on this shelf yet.')),
         for (final item in books)

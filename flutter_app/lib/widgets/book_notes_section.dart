@@ -5,6 +5,7 @@ import '../l10n/tr.dart';
 import '../models/book_note.dart';
 import '../services/connection.dart';
 import '../services/note_service.dart';
+import '../services/save_queue.dart';
 
 /// "My notes" on the book page: write as many notes as you like,
 /// each with an optional page number, then edit or delete them.
@@ -25,7 +26,12 @@ class _BookNotesSectionState extends State<BookNotesSection> {
 
   List<BookNote> _notes = [];
   bool _loading = true;
-  bool _busy = false;
+  int _changes = 0; // counts your changes
+
+  /// A new note has a temporary id (below 0) until Supabase gives it the
+  /// real one. This maps one to the other.
+  final _realIds = <int, int>{};
+  int _nextTemporaryId = -1;
   int? _editingId; // the note being edited, if any
 
   @override
@@ -57,8 +63,15 @@ class _BookNotesSectionState extends State<BookNotesSection> {
   Future<void> _load() async {
     try {
       await Connection.check();
-      final notes = await _service.notesFor(widget.userBookId);
-      if (mounted) setState(() => _notes = notes);
+      while (mounted) {
+        await SaveQueue.idle;
+        final before = _changes;
+        final notes = await _service.notesFor(widget.userBookId);
+        // You changed a note while this was loading: ask again.
+        if (before != _changes || SaveQueue.busy) continue;
+        if (mounted) setState(() => _notes = notes);
+        return;
+      }
     } catch (error) {
       if (!mounted) return;
       // Offline: the saved copy is already showing, so nothing to say.
@@ -69,44 +82,115 @@ class _BookNotesSectionState extends State<BookNotesSection> {
     }
   }
 
-  /// Runs a save/delete, then reloads the list.
-  Future<bool> _run(Future<void> Function() action) async {
-    if (_busy) return false;
-    setState(() => _busy = true);
+  /// Shows [after] right away, then saves. If that fails, the notes go back
+  /// to how they were and we say why. Returns whether it was saved.
+  Future<bool> _change(
+    List<BookNote> after,
+    Future<void> Function() save,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final failed = tr(context, 'Could not save your note:');
+    final bookId = widget.userBookId;
+    final before = _notes;
     try {
-      await action();
-      await _load();
+      // Known to be offline: say so without changing anything.
+      if (Connection.offline.value) await Connection.check();
+      if (!mounted) return false;
+      _changes++;
+      setState(() => _notes = after);
+      await SaveQueue.add(save);
+      // Bring the copy on this phone up to date too.
+      mounted ? _load() : _service.notesFor(bookId).ignore();
       return true;
     } catch (error) {
       if (mounted) {
-        _showMessage('${tr(context, 'Could not save your note:')} $error');
+        _changes++;
+        setState(() => _notes = before);
+        _load();
       }
+      // Also shows if you already left the page.
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text('$failed ${Connection.describe(error)}')),
+        );
       return false;
-    } finally {
-      if (mounted) setState(() => _busy = false);
     }
+  }
+
+  int _realId(BookNote note) => _realIds[note.id] ?? note.id;
+
+  /// Page order, notes without a page last (same as NoteService.notesFor).
+  static List<BookNote> _sorted(Iterable<BookNote> notes) =>
+      notes.toList()..sort((a, b) {
+        if (a.page != b.page) {
+          if (a.page == null) return 1;
+          if (b.page == null) return -1;
+          return a.page!.compareTo(b.page!);
+        }
+        return a.createdAt.compareTo(b.createdAt);
+      });
+
+  Future<bool> _addNote(String body, int? page, {DateTime? createdAt}) {
+    final note = BookNote(
+      id: _nextTemporaryId--,
+      body: body,
+      page: page,
+      createdAt: createdAt ?? DateTime.now(),
+    );
+    // Read now: you may have left the page when it's this note's turn.
+    final bookId = widget.userBookId;
+    return _change(_sorted([..._notes, note]), () async {
+      final saved = await _service.add(
+        bookId,
+        body,
+        page: page,
+        createdAt: createdAt,
+      );
+      _realIds[note.id] = saved.id;
+    });
   }
 
   Future<void> _add() async {
     final body = _body.text.trim();
+    final pageText = _page.text;
     if (body.isEmpty) return;
     FocusScope.of(context).unfocus();
-    final ok = await _run(
-      () => _service.add(
-        widget.userBookId,
-        body,
-        page: int.tryParse(_page.text.trim()),
-      ),
-    );
-    if (ok) {
+    final saving = _addNote(body, int.tryParse(pageText.trim()));
+    if (!Connection.offline.value) {
       _body.clear();
       _page.clear();
     }
+    final ok = await saving;
+    // Not saved: give the text back, unless you're already writing more.
+    if (!ok && mounted && _body.text.isEmpty) {
+      _body.text = body;
+      _page.text = pageText;
+    }
   }
 
-  Future<void> _delete(BookNote note) async {
-    final ok = await _run(() => _service.delete(note));
-    if (!ok || !mounted) return;
+  Future<void> _update(BookNote note, String body, int? page) async {
+    final edited = BookNote(
+      id: note.id,
+      body: body.trim(),
+      page: page,
+      createdAt: note.createdAt,
+    );
+    final saving = _change(
+      _sorted([for (final n in _notes) n.id == note.id ? edited : n]),
+      () => _service.update(_realId(note), body, page: page),
+    );
+    // Offline, the editor stays open with what you typed.
+    if (!Connection.offline.value) setState(() => _editingId = null);
+    await saving;
+  }
+
+  void _delete(BookNote note) {
+    final saving = _change([
+      for (final n in _notes)
+        if (n.id != note.id) n,
+    ], () => _service.delete(_realId(note)));
+    if (Connection.offline.value) return;
     // No pop-up: delete right away, with Undo in the message instead.
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -115,14 +199,11 @@ class _BookNotesSectionState extends State<BookNotesSection> {
           content: Text(tr(context, 'Note deleted.')),
           action: SnackBarAction(
             label: tr(context, 'Undo'),
-            onPressed: () => _run(
-              () => _service.add(
-                widget.userBookId,
-                note.body,
-                page: note.page,
-                createdAt: note.createdAt,
-              ),
-            ),
+            onPressed: () async {
+              // Not deleted after all: nothing to bring back.
+              if (!await saving || !mounted) return;
+              await _addNote(note.body, note.page, createdAt: note.createdAt);
+            },
           ),
         ),
       );
@@ -184,14 +265,8 @@ class _BookNotesSectionState extends State<BookNotesSection> {
                     ? _NoteEditor(
                         key: ValueKey('edit-${note.id}'),
                         note: note,
-                        busy: _busy,
                         onCancel: () => setState(() => _editingId = null),
-                        onSave: (body, page) async {
-                          final ok = await _run(
-                            () => _service.update(note, body, page: page),
-                          );
-                          if (ok && mounted) setState(() => _editingId = null);
-                        },
+                        onSave: (body, page) => _update(note, body, page),
                       )
                     : _NoteCard(
                         note: note,
@@ -236,7 +311,7 @@ class _BookNotesSectionState extends State<BookNotesSection> {
               FilledButton.icon(
                 // The app theme makes buttons full width; not in a row.
                 style: FilledButton.styleFrom(minimumSize: const Size(0, 44)),
-                onPressed: _busy || _body.text.trim().isEmpty ? null : _add,
+                onPressed: _body.text.trim().isEmpty ? null : _add,
                 icon: const Icon(Icons.add),
                 label: Text(tr(context, 'Add note')),
               ),
@@ -354,14 +429,12 @@ class _NoteCard extends StatelessWidget {
 class _NoteEditor extends StatefulWidget {
   const _NoteEditor({
     required this.note,
-    required this.busy,
     required this.onCancel,
     required this.onSave,
     super.key,
   });
 
   final BookNote note;
-  final bool busy;
   final VoidCallback onCancel;
   final void Function(String body, int? page) onSave;
 
@@ -416,7 +489,7 @@ class _NoteEditorState extends State<_NoteEditor> {
               const SizedBox(width: 4),
               FilledButton(
                 style: FilledButton.styleFrom(minimumSize: const Size(0, 44)),
-                onPressed: widget.busy || _body.text.trim().isEmpty
+                onPressed: _body.text.trim().isEmpty
                     ? null
                     : () => widget.onSave(
                         _body.text,
