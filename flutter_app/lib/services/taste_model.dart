@@ -12,6 +12,10 @@ import 'dart:math';
 ///     rating - 3 (5★ pulls strongly, 1★ pushes away, 3★ is neutral).
 ///  3. Author score: how you rated other books by the same author.
 ///  4. Genre score: how you rated books in the same genres (thriller, sci-fi…).
+///
+/// Notes you wrote give a book a small extra push in 2, 3 and 4 (see
+/// [TasteModel.noteBonus]). The rating model only ever learns from your real
+/// stars, so predicted stars stay honest.
 
 /// One book from your shelf, ready for the model.
 class TasteBook {
@@ -23,6 +27,7 @@ class TasteBook {
     required this.rating,
     required this.genres,
     required this.vector,
+    this.noteCount = 0,
   });
 
   final String id;
@@ -36,6 +41,9 @@ class TasteBook {
   final double rating;
   final List<String> genres;
   final List<double> vector;
+
+  /// How many notes you wrote for this book.
+  final int noteCount;
 }
 
 /// A book that might be recommended.
@@ -101,6 +109,28 @@ class TasteModel {
   static const unratedReadWeight = 0.5; // finished/reading but not rated
   static const authorWeight = 0.4; // stars added for a loved author
   static const genreWeight = 0.4; // stars added for a perfect genre match
+  static const maxNoteBonus = 0.75; // the most that notes can add to a book
+  static const halfBonusNotes = 3; // this many notes give half of that
+
+  /// Extra weight for a book you wrote notes in: a sign you cared about it,
+  /// even at 3★. The first notes count most and it never passes
+  /// [maxNoteBonus]: 1 note +0.19, 3 notes +0.38, 10 notes +0.58.
+  ///
+  /// No bonus below 3★ or on "Not for me" (those notes may be complaints),
+  /// or before you started reading.
+  static double noteBonus({
+    required String shelf,
+    required double rating,
+    required int notes,
+  }) {
+    if (notes <= 0) return 0;
+    if (shelf != 'Read' && shelf != 'Reading') return 0;
+    if (rating > 0 && rating < 3) return 0;
+    return maxNoteBonus * notes / (notes + halfBonusNotes);
+  }
+
+  static double _noteBonusOf(TasteBook b) =>
+      noteBonus(shelf: b.shelf, rating: b.rating, notes: b.noteCount);
 
   final RidgeModel? ratingModel;
   final List<double> taste;
@@ -114,7 +144,7 @@ class TasteModel {
       ratingModel != null && ratingModel!.useful ? ratingModel : null;
 
   /// Learns your taste. Returns null when there's nothing to go on yet
-  /// (no book you liked).
+  /// (no book you liked or wrote notes in).
   static TasteModel? learn(List<TasteBook> shelf) {
     // Ratings used for training ("labelled" books).
     final rated = <(TasteBook, double)>[
@@ -135,16 +165,24 @@ class TasteModel {
           (b, unratedReadWeight),
     ].where((p) => p.$2 != 0).toList();
 
-    final liked = [
+    // Books with notes, and how much extra those notes count.
+    final noted = <(TasteBook, double)>[
+      for (final b in shelf)
+        if (_noteBonusOf(b) > 0) (b, _noteBonusOf(b)),
+    ];
+
+    var liked = [
       for (final p in weighted)
         if (p.$2 > 0) p.$1,
     ];
+    // Nothing above 3★ yet: go by the books you wrote notes in.
+    if (liked.isEmpty) liked = [for (final p in noted) p.$1];
     if (liked.isEmpty) return null;
 
     // Taste vector
     final dim = liked.first.vector.length;
     final taste = List<double>.filled(dim, 0);
-    for (final (book, w) in weighted) {
+    for (final (book, w) in [...weighted, ...noted]) {
       for (var j = 0; j < dim; j++) {
         taste[j] += w * book.vector[j];
       }
@@ -152,6 +190,8 @@ class TasteModel {
     _normalise(taste);
 
     // Author and genre scores: sum of weights / sum of |weights|, so -1..1.
+    // Notes are added on top, at most [maxNoteBonus] per author or genre, so
+    // writing a note can only raise a score and never lowers it.
     Map<String, double> scoreBy(Iterable<String> Function(TasteBook) keys) {
       final sum = <String, double>{};
       final abs = <String, double>{};
@@ -161,7 +201,19 @@ class TasteModel {
           abs[key] = (abs[key] ?? 0) + w.abs();
         }
       }
-      return {for (final k in sum.keys) k: sum[k]! / abs[k]!};
+      final notes = <String, double>{};
+      for (final (book, bonus) in noted) {
+        for (final key in keys(book).toSet()) {
+          notes[key] = min(maxNoteBonus, (notes[key] ?? 0) + bonus);
+        }
+      }
+      return {
+        for (final k in {...sum.keys, ...notes.keys})
+          k: min(
+            1.0,
+            (sum.containsKey(k) ? sum[k]! / abs[k]! : 0.0) + (notes[k] ?? 0),
+          ),
+      };
     }
 
     // Rating model

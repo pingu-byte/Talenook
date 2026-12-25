@@ -62,6 +62,39 @@ class NoteService {
     await LocalCopy.save('notes', all);
   }
 
+  /// How many notes you wrote per book (user_books id -> count), for the
+  /// For you tab. Never fails: without an answer from Supabase it counts the
+  /// copy on this phone.
+  Future<Map<int, int>> noteCounts() async {
+    final rows = await _noteBookIds()
+        .timeout(const Duration(seconds: 10))
+        .catchError(
+          (_) async =>
+              await LocalCopy.read('notes') ?? <Map<String, dynamic>>[],
+        );
+    final counts = <int, int>{};
+    for (final row in rows) {
+      final id = (row['user_book_id'] as num?)?.toInt();
+      if (id != null) counts[id] = (counts[id] ?? 0) + 1;
+    }
+    return counts;
+  }
+
+  /// One small row per note: only which book it belongs to, not the text.
+  Future<List<Map<String, dynamic>>> _noteBookIds() async {
+    const pageSize = 1000; // Supabase sends at most 1000 rows at a time
+    final all = <Map<String, dynamic>>[];
+    while (true) {
+      final rows = await _db
+          .from('book_notes')
+          .select('user_book_id')
+          .order('id', ascending: true)
+          .range(all.length, all.length + pageSize - 1);
+      all.addAll(rows);
+      if (rows.length < pageSize) return all;
+    }
+  }
+
   /// Saves a new note and returns it with its id.
   Future<BookNote> add(
     int userBookId,

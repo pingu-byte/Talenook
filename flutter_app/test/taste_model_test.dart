@@ -104,4 +104,89 @@ void main() {
     ]);
     expect(ranked.first.candidate.id, 'close');
   });
+
+  group('notes', () {
+    double bonus(int notes, {double rating = 3, String shelf = 'Read'}) =>
+        TasteModel.noteBonus(shelf: shelf, rating: rating, notes: notes);
+
+    TasteBook book(
+      String id, {
+      required double rating,
+      int notes = 0,
+      String author = 'Cy Moon',
+      String genre = 'Mystery',
+    }) => TasteBook(
+      id: id,
+      title: id,
+      author: author,
+      shelf: 'Read',
+      rating: rating,
+      genres: [genre],
+      vector: fakeVector(Random(id.hashCode), 0.3),
+      noteCount: notes,
+    );
+
+    test('add a small bonus that levels off', () {
+      expect(bonus(0), 0);
+      expect(bonus(1), closeTo(0.19, 0.01));
+      expect(bonus(3), closeTo(0.38, 0.01));
+      expect(bonus(10), greaterThan(bonus(3)));
+      expect(bonus(1000), lessThan(TasteModel.maxNoteBonus));
+    });
+
+    test('add nothing to books you disliked or have not started', () {
+      expect(bonus(20, rating: 2.5), 0);
+      expect(bonus(20, rating: 0, shelf: 'Not for me'), 0);
+      expect(bonus(20, rating: 4, shelf: 'Not for me'), 0);
+      expect(bonus(20, rating: 0, shelf: 'Want to read'), 0);
+      expect(bonus(3, rating: 0, shelf: 'Reading'), greaterThan(0));
+    });
+
+    test('lift the author and genre of a 3★ book, but only a little', () {
+      final without = TasteModel.learn([...shelf, book('a', rating: 3)])!;
+      final with5 = TasteModel.learn([
+        ...shelf,
+        book('a', rating: 3, notes: 5),
+      ])!;
+      expect(without.genreScores['mystery'], isNull);
+      expect(with5.genreScores['mystery'], closeTo(0.47, 0.01));
+      expect(with5.authorScores['cy moon'], closeTo(0.47, 0.01));
+      // Still below an author you really rated highly.
+      expect(with5.authorScores['ann lee'], 1);
+    });
+
+    test('never lower a score', () {
+      for (final other in [1.0, 3.5, 5.0]) {
+        double score(int notes) => TasteModel.learn([
+          ...shelf,
+          book('other', rating: other),
+          book('noted', rating: 3, notes: notes),
+        ])!.authorScores['cy moon']!;
+        expect(score(4), greaterThanOrEqualTo(score(0)));
+        expect(score(40), lessThanOrEqualTo(1));
+      }
+    });
+
+    test('do not change the predicted stars', () {
+      final candidate = Candidate(
+        id: 'c',
+        author: 'Z',
+        genres: const [],
+        vector: fakeVector(Random(7), 0.5),
+      );
+      double? predicted(int notes) =>
+          TasteModel.learn([...shelf, book('a', rating: 3, notes: notes)])!
+              .rank([candidate])
+              .single
+              .predicted;
+      expect(predicted(0), isNotNull);
+      expect(predicted(30), predicted(0));
+    });
+
+    test('are enough to start from when every book is 3★', () {
+      expect(TasteModel.learn([book('a', rating: 3)]), isNull);
+      final model = TasteModel.learn([book('a', rating: 3, notes: 2)])!;
+      expect(model.liked.single.id, 'a');
+    });
+  });
 }
