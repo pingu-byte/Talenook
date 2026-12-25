@@ -5,6 +5,7 @@ import '../models/profile.dart';
 import '../services/profile_service.dart';
 import '../services/app_settings.dart';
 import '../services/connection.dart';
+import '../services/save_queue.dart';
 import '../widgets/offline_notice.dart';
 import '../widgets/pill_tab_bar.dart';
 
@@ -68,19 +69,39 @@ class _ProfileTabState extends State<ProfileTab> {
     bool? tabLabels,
     bool quiet = false,
   }) async {
-    try {
-      final profile = await _service.save(
-        displayName: displayName,
-        readingGoal: readingGoal,
-        language: language,
-        theme: theme,
-        tabLabels: tabLabels,
-      );
+    final before = _profile;
+    if (before == null) return;
+    void show(Profile profile) {
       ProfileService.applySettings(profile);
       if (mounted) setState(() => _profile = profile);
+    }
+
+    try {
+      // Known to be offline: say so without changing anything.
+      if (Connection.offline.value) await Connection.check();
+      // Change the screen first, then save.
+      show(
+        before.copyWith(
+          displayName: displayName?.trim(),
+          readingGoal: readingGoal,
+          language: language,
+          theme: theme,
+          tabLabels: tabLabels,
+        ),
+      );
       if (!quiet && mounted) _showMessage(tr(context, 'Saved.'));
+      await SaveQueue.add(
+        () => _service.save(
+          displayName: displayName,
+          readingGoal: readingGoal,
+          language: language,
+          theme: theme,
+          tabLabels: tabLabels,
+        ),
+      );
     } catch (error) {
-      _showMessage('Could not save: $error');
+      show(before);
+      _showMessage('Could not save: ${Connection.describe(error)}');
     }
   }
 

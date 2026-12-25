@@ -9,6 +9,7 @@ import '../models/book_details.dart';
 import '../models/shelf_book.dart';
 import 'book_details_service.dart';
 import 'embedding_service.dart';
+import 'note_service.dart';
 import 'shelf_service.dart';
 import 'taste_model.dart';
 
@@ -64,7 +65,8 @@ class ForYouFeed {
 /// 1. Your shelf books -> embeddings (Edge Function, cached in Supabase).
 ///    The function also looks each book up on Hardcover for genres + moods.
 /// 2. TasteModel learns from your ratings: predicted stars (Ridge),
-///    taste vector, author score, genre score.
+///    taste vector, author score, genre score. Books you wrote notes in
+///    count a little more.
 /// 3. Candidates: books by authors and in genres you like (Google Books),
 ///    drawn at random from your favourites so every launch is different.
 /// 4. Candidates are embedded and ranked by the model, with a little
@@ -80,15 +82,22 @@ class RecommendService {
   final _shelves = ShelfService();
   final _details = BookDetailsService();
   final _embeddings = EmbeddingService();
+  final _notes = NoteService();
   final _random = Random(); // new seed every launch
 
   /// How much a shelf book counts when picking authors and genres to search.
-  static double weight(ShelfBook item) {
+  /// [notes] = how many notes you wrote for it.
+  static double weight(ShelfBook item, {int notes = 0}) {
     if (item.shelf == 'Not for me') {
       return item.rating > 0 ? item.rating - 3 : -2;
     }
     if (item.shelf != 'Read' && item.shelf != 'Reading') return 0;
-    return item.rating > 0 ? item.rating - 3 : 0.5;
+    final bonus = TasteModel.noteBonus(
+      shelf: item.shelf,
+      rating: item.rating,
+      notes: notes,
+    );
+    return (item.rating > 0 ? item.rating - 3 : 0.5) + bonus;
   }
 
   /// Books that count as rated: stars, or on "Not for me".
@@ -115,7 +124,10 @@ class RecommendService {
     };
 
     // ---- 1. Your books -> embeddings + genres ----
-    final shelfEmb = await _embedShelf(useful);
+    final (shelfEmb, noteCounts) = await (
+      _embedShelf(useful),
+      _notes.noteCounts(),
+    ).wait;
     final tasteBooks = [
       for (final b in useful)
         if (shelfEmb[b.book.id] != null)
@@ -127,6 +139,7 @@ class RecommendService {
             rating: b.rating,
             genres: shelfEmb[b.book.id]!.genres,
             vector: shelfEmb[b.book.id]!.vector,
+            noteCount: noteCounts[b.id] ?? 0,
           ),
     ];
 
@@ -141,7 +154,7 @@ class RecommendService {
     final genreScore = <String, double>{};
     final genreName = <String, String>{};
     for (final b in useful) {
-      final w = weight(b);
+      final w = weight(b, notes: noteCounts[b.id] ?? 0);
       final author = b.book.author.split(',').first.trim();
       if (author.isNotEmpty) {
         authorScore[author] = (authorScore[author] ?? 0) + w;
